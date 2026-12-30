@@ -3250,7 +3250,7 @@ async function submitDepot() {
         donsIds: opData.donsIds, suiviEspeces: opData.suiviEspeces, notes: opData.notes, updatedAt: serverTimestamp(),
       };
       if (opData.driveFiles && opData.driveFiles.length) {
-        const files = [...(cur.driveFiles || []), ...opData.driveFiles];
+        const files = [...((cur.driveFiles && cur.driveFiles.length) ? cur.driveFiles : (cur.driveLink ? [{ fileId: cur.driveFileId || null, link: cur.driveLink, name: cur.driveFileName || 'Justificatif' }] : [])), ...opData.driveFiles];
         Object.assign(upd, { driveFiles: files, driveFileId: files[0].fileId, driveLink: files[0].link, driveFileName: files[0].name });
       }
       await updateDoc(doc(db, 'operations', depotEditId), upd);
@@ -3447,7 +3447,14 @@ window.submitOperation = async () => {
 
     if (editingOpId) {
       // Update existing
-      const { createdAt, auteur, auteurNom, ...updateData } = opData;
+      const { createdAt, auteur, auteurNom, driveFiles, driveFileId, driveLink, driveFileName, ...updateData } = opData;
+      // Justificatifs : on garde ceux déjà joints et on ajoute les nouveaux
+      if (driveFiles && driveFiles.length) {
+        const cur = allOps.find(o => o.id === editingOpId) || {};
+        const old = (cur.driveFiles && cur.driveFiles.length) ? cur.driveFiles : (cur.driveLink ? [{ fileId: cur.driveFileId || null, link: cur.driveLink, name: cur.driveFileName || 'Justificatif' }] : []);
+        const files = [...old, ...driveFiles];
+        Object.assign(updateData, { driveFiles: files, driveFileId: files[0].fileId, driveLink: files[0].link, driveFileName: files[0].name });
+      }
       await updateDoc(doc(db, 'operations', editingOpId), updateData);
       await logAudit('edit_operation', `Modif ${currentType} ${pasDeDon ? '0 (pas de don)' : montant+'€'} — ${description}`);
     } else {

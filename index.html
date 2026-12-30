@@ -253,6 +253,11 @@
   .cash-row span { flex: 1; color: var(--text2); }
   .cash-row b { font-family: 'JetBrains Mono', monospace; color: var(--text); }
   .cash-actions { font-size: 12px; margin: 4px 0 6px; }
+  .bk-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--bg2); border: 1px solid var(--orange); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 16px; }
+  .bk-banner .bk-banner-txt { flex: 1; min-width: 200px; font-size: 14px; color: var(--text); }
+  .bk-banner .bk-banner-txt span { display: block; font-size: 12px; color: var(--text3); margin-top: 2px; }
+  .bk-banner button { padding: 8px 14px; font-size: 13px; }
+  #bk-card.bk-flash { box-shadow: 0 0 0 2px var(--orange); transition: box-shadow .3s; }
   .bk-progress { background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 12px; }
   .bk-msg { font-size: 13px; color: var(--text2); margin-bottom: 8px; }
   .bk-bar { height: 6px; background: var(--bg2); border-radius: 3px; overflow: hidden; }
@@ -886,6 +891,11 @@
   .ins-box[open] summary::after { content: ' ▴'; }
   .ins-box summary b { color: var(--text); }
   .ins-warn { color: var(--orange); font-size: 12px; }
+  .sr-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .sr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text2); }
+  .sr-row .sr-what { flex: 1 1 220px; min-width: 0; }
+  .sr-row select { flex: 1 1 200px; max-width: 280px; font-size: 12px; padding: 6px 8px; }
+  .sr-row button { padding: 6px 12px; font-size: 12px; }
   .ins-tbl { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
   .ins-tbl th { text-align: right; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text3); padding: 6px 8px; border-bottom: 1px solid var(--border); }
   .ins-tbl th:first-child, .ins-tbl td:first-child { text-align: left; }
@@ -1007,6 +1017,7 @@
 
     <!-- DASHBOARD -->
     <div class="page active" id="page-dashboard">
+      <div id="bk-banner" class="bk-banner" style="display:none"></div>
       <div class="solde-grid">
         <div class="solde-card main-card">
           <div class="solde-label">💵 Caisse actuelle</div>
@@ -1480,6 +1491,12 @@
       <input type="text" id="op-soiree" placeholder="Soirée jeux 14/06..."/>
     </div>
 
+    <div class="form-group" id="soiree-link-group" style="display:none">
+      <label>Soirée concernée (bilan par soirée)</label>
+      <select id="op-soiree-link"></select>
+      <div style="font-size:12px;color:var(--text3);margin-top:6px">Achat fait avant la soirée ? Laisse « À rattacher plus tard » : la soirée te sera proposée dans Récap une fois l'entrée de la soirée saisie.</div>
+    </div>
+
     <div class="form-group" id="virement-par-group" style="display:none">
       <label>Virement effectué par</label>
       <input type="text" id="op-virement-par" placeholder="Prénom Nom..."/>
@@ -1551,6 +1568,7 @@
     <div class="form-group" id="lignes-group" style="display:none">
       <label>Détail du ticket (optionnel)</label>
       <div id="lignes-list"></div>
+      <datalist id="soirees-dl"></datalist>
       <div class="ligne-actions">
         <button type="button" class="ligne-btn" onclick="addLigne()">+ Ajouter un article</button>
         <button type="button" class="ligne-btn" onclick="addRemise()">− Réduction / code promo</button>
@@ -1843,6 +1861,36 @@ let currentType = 'entree';
 let currentDonMode = 'liquide';
 let editingOpId = null;
 let selectedFiles = []; // multi-fichiers
+let editExistingFiles = null; // justificatifs déjà joints à l'opération en cours de modification (null = création)
+// Date du jour / d'une date au format AAAA-MM-JJ, en heure locale (toISOString décale d'un jour la nuit et pour les dates à minuit local)
+const ymdLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const ymLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+function existingFilesOf(op) {
+  if (op.driveFiles && op.driveFiles.length) return op.driveFiles.map(f => ({ ...f }));
+  return op.driveLink ? [{ fileId: op.driveFileId || null, link: op.driveLink, name: op.driveFileName || 'Justificatif' }] : [];
+}
+function mergedFiles(newFiles) {
+  const files = [...(editExistingFiles || []), ...(newFiles || [])];
+  return { driveFiles: files, driveFileId: files[0]?.fileId || null, driveLink: files[0]?.link || null, driveFileName: files[0]?.name || null };
+}
+// Photos lourdes : réduites (2400 px max, JPEG) au lieu d'être refusées
+async function compressImage(f) {
+  if (!f.type.startsWith('image/') || f.type === 'image/gif' || f.size < 1.5 * 1024 * 1024) return f;
+  try {
+    const bmp = await createImageBitmap(f);
+    const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    if (!blob || blob.size >= f.size) return f;
+    return new File([blob], f.name.replace(/\.[a-z0-9]+$/i, '') + '.jpg', { type: 'image/jpeg' });
+  } catch (e) { return f; }
+}
+// Envoi raté : on demande avant d'enregistrer sans les justificatifs
+function confirmUploadFailures(failed) {
+  if (failed > 0 && !confirm(`${failed} justificatif(s) n'ont pas pu être envoyés (connexion ?).\n\nOK = enregistrer quand même sans eux\nAnnuler = ne rien enregistrer et réessayer`)) throw new Error('__abort__');
+}
 let filterType = 'all';
 let allOps = [];
 let unsubOps = null;
@@ -1914,6 +1962,7 @@ function initApp() {
     renderDashboard();
     renderHistorique();
     renderStats();
+    if (document.getElementById('page-recap')?.classList.contains('active')) renderRecapPage();
   });
 
   // Charger la config (soirées & lieux) pour tout le monde
@@ -1926,10 +1975,11 @@ function initApp() {
   if (currentUserData?.role === 'admin') {
     loadMembers();
     loadAudit();
+    loadBackupInfo();
   }
 
   // Set today date
-  document.getElementById('op-date').value = new Date().toISOString().split('T')[0];
+  document.getElementById('op-date').value = ymdLocal(new Date());
 }
 
 // ── DASHBOARD ──
@@ -2040,7 +2090,7 @@ window.markCashHistorique = async () => {
     await logAudit('cash_historique', `${list.length} dons en espèces marqués comme déjà déposés (avant suivi)`);
     closeModal('modal-especes');
     showToast('✓ Dons marqués comme déjà déposés', 'success');
-  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+  } catch (e) { if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error'); }
 };
 
 window.addCashReliquat = async () => {
@@ -2048,14 +2098,14 @@ window.addCashReliquat = async () => {
   const note = document.getElementById('rel-note').value.trim();
   if (!montant || montant <= 0) { showToast('Montant du reliquat invalide', 'error'); return; }
   try {
-    const next = [...cashReliquats, { montant, date: new Date().toISOString().split('T')[0], note: note || null }];
+    const next = [...cashReliquats, { montant, date: ymdLocal(new Date()), note: note || null }];
     await setDoc(doc(db, 'config', 'especes'), { reliquats: next }, { merge: true });
     await logAudit('cash_reliquat', `Reliquat d'espèces ajouté : ${montant}€${note ? ' — ' + note : ''}`);
     cashReliquats = next; _cashCache = null;
     renderDashboard();
     openEspeces();
     showToast('✓ Reliquat ajouté aux espèces à déposer', 'success');
-  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+  } catch (e) { if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error'); }
 };
 
 window.removeCashReliquat = async (idx) => {
@@ -2068,7 +2118,7 @@ window.removeCashReliquat = async (idx) => {
     cashReliquats = next; _cashCache = null;
     renderDashboard();
     openEspeces();
-  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+  } catch (e) { if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error'); }
 };
 
 function renderDashboard() {
@@ -2118,11 +2168,14 @@ function renderHistorique() {
 }
 
 window.filterOps = () => {
-  const search = document.getElementById('search-input')?.value?.toLowerCase() || '';
+  const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const search = norm(document.getElementById('search-input')?.value?.trim());
   let filtered = allOps.filter(op => {
     if (filterType !== 'all' && op.type !== filterType) return false;
     if (search) {
-      const hay = [op.description, op.categorie, op.soiree, op.notes].join(' ').toLowerCase();
+      const hay = norm([op.description, op.categorie, op.soiree, op.notes, op.lieu, op.typeSoiree, op.virementPar, op.donOrigine,
+        (op.lignes || []).map(l => l.article + ' ' + (l.usage || '')).join(' '),
+        (op.montant || 0).toFixed(2).replace('.', ','), (op.montant || 0).toFixed(2)].join(' '));
       if (!hay.includes(search)) return false;
     }
     return true;
@@ -2328,7 +2381,7 @@ function renderLignes() {
           <option value="">Catégorie…</option>
           ${LIGNE_CATS.map(c => `<option value="${c}" ${l.categorie === c ? 'selected' : ''}>${({ 'Matériel': 'Matériel (jeux, déguisements…)', 'Lots': 'Lots (quiz, jeux)', 'Cadeaux': 'Cadeaux (remerciements)' })[c] || c} · ${PCG_CAT[c]}</option>`).join('')}
         </select>
-        <input type="text" placeholder="Pour (ex: Blind Test 04/10)" value="${escHTML(l.usage)}" oninput="updateLigne(${i},'usage',this.value)"/>
+        <input type="text" list="soirees-dl" placeholder="Pour (ex: Blind Test 04/10)" value="${escHTML(l.usage)}" oninput="updateLigne(${i},'usage',this.value)"/>
       </div>
     </div>`).join('');
   updateLignesTotal();
@@ -2357,6 +2410,7 @@ window.removeLigne = (i) => { lignes.splice(i, 1); renderLignes(); };
 window.updateLigne = (i, k, v) => {
   if (!lignes[i]) return;
   lignes[i][k] = v;
+  if (k === 'usage') delete lignes[i].soireeOpId;
   if (k === 'remiseType') { renderLignes(); return; }
   // Rafraîchit le calcul des réductions sans redessiner (garde le focus)
   const base = lignesBaseSum(lignes);
@@ -2387,7 +2441,8 @@ function cleanLignes() {
       article: String(l.article || '').trim(),
       montant: parseFloat(String(l.montant).replace(',', '.')) || 0,
       categorie: l.categorie || null,
-      usage: String(l.usage || '').trim() || null
+      usage: String(l.usage || '').trim() || null,
+      soireeOpId: soireeFromLabel(l.usage) || l.soireeOpId || null
     }))
     .filter(l => l.article || l.montant);
 }
@@ -2440,7 +2495,7 @@ window.onStatsPeriodChange = () => {
     const now = new Date();
     const y = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
     if (!f.value) f.value = `${y}-09-01`;
-    if (!t.value) t.value = now.toISOString().split('T')[0];
+    if (!t.value) t.value = ymdLocal(now);
   }
   renderStats();
 };
@@ -2790,7 +2845,7 @@ window.updateAllOpsName = async () => {
     showToast(`✓ ${count} opération(s) mise(s) à jour`, 'success');
     btn.style.display = 'none';
   } catch(e) {
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
     btn.disabled = false;
     btn.innerHTML = '🔄 Mettre à jour mon nom sur toutes mes anciennes opérations';
   }
@@ -2824,7 +2879,7 @@ window.addMember = async () => {
   const role = document.getElementById('new-member-role').value;
   if (!email || !email.includes('@')) { showToast('Email invalide', 'error'); return; }
 
-  await setDoc(doc(db, 'members', email), { role, addedBy: currentUser.email, addedAt: serverTimestamp() });
+  await setDoc(doc(db, 'members', email), { role, addedBy: currentUser.email, addedAt: serverTimestamp() }, { merge: true }); // merge : ne pas effacer le nom d'un membre déjà inscrit
 
   await logAudit('add_member', `Ajout membre ${email} (${role})`);
   document.getElementById('new-member-email').value = '';
@@ -2861,11 +2916,13 @@ async function loadAudit() {
 }
 
 async function logAudit(type, action) {
-  await addDoc(collection(db, 'audit'), {
-    type, action,
-    user: currentUser.email,
-    timestamp: serverTimestamp()
-  });
+  try {
+    await addDoc(collection(db, 'audit'), {
+      type, action,
+      user: currentUser.email,
+      timestamp: serverTimestamp()
+    });
+  } catch (e) { console.warn('Journal non écrit', e); }
 }
 
 // ── MODAL ──
@@ -2888,10 +2945,13 @@ window.openModal = (type) => {
   currentDonMode = 'liquide';
   setDonMode('liquide');
   editingOpId = null;
+  editExistingFiles = null;
+  document.getElementById('don-mode-group').style.opacity = '1';
+  document.getElementById('don-mode-group').style.pointerEvents = 'auto';
   document.getElementById('op-cat').value = '';
   document.getElementById('op-autre-precision').value = '';
   document.getElementById('autre-precision-group').style.display = 'none';
-  document.getElementById('op-date').value = new Date().toISOString().split('T')[0];
+  document.getElementById('op-date').value = ymdLocal(new Date());
   selectedFiles = [];
   renderFilesList();
   lignes = [];
@@ -2910,12 +2970,13 @@ window.openModal = (type) => {
   if (depotFilesList) depotFilesList.innerHTML = '';
   if (document.getElementById('depot-par')) document.getElementById('depot-par').value = '';
   if (document.getElementById('depot-notes')) document.getElementById('depot-notes').value = '';
-  if (document.getElementById('depot-date')) document.getElementById('depot-date').value = new Date().toISOString().split('T')[0];
+  if (document.getElementById('depot-date')) document.getElementById('depot-date').value = ymdLocal(new Date());
   if (type === 'depot') updateDepotCashTotal();
   depotEditId = null;
   document.getElementById('op-date').style.display = 'block';
   document.getElementById('op-date-mois-input').style.display = 'none';
   populateSelects(); // Rafraîchit les listes soirées/lieux à chaque ouverture
+  fillSoireeInputs('');
   document.getElementById('modal-op').classList.add('open');
 };
 
@@ -2953,7 +3014,8 @@ window.setType = (type) => {
   // Champs standard uniquement si pas HelloAsso
   if (!isHA) {
     document.getElementById('cat-group').style.display = type === 'virement' ? 'none' : 'block';
-    document.getElementById('soiree-group').style.display = type === 'virement' ? 'none' : 'block';
+    document.getElementById('soiree-group').style.display = (type === 'virement' || type === 'sortie') ? 'none' : 'block';
+    document.getElementById('soiree-link-group').style.display = type === 'sortie' ? 'block' : 'none';
     document.getElementById('entree-extra-group').style.display = type === 'entree' ? 'block' : 'none';
     document.getElementById('virement-par-group').style.display = type === 'virement' ? 'block' : 'none';
     document.getElementById('lignes-group').style.display = type === 'sortie' ? 'block' : 'none';
@@ -2986,7 +3048,7 @@ function updatePresetSelect(type) {
   select.innerHTML = '<option value="">— Choisir une opération —</option>' +
     filtered.map((r, i) => {
       const globalIndex = recurrentesData.indexOf(r);
-      return `<option value="${globalIndex}">${r.desc} (${r.type === 'entree' ? '+' : '-'}${parseFloat(r.montant).toFixed(2).replace('.', ',')} €)</option>`;
+      return `<option value="${globalIndex}">${escHTML(r.desc)} (${r.type === 'entree' ? '+' : '-'}${parseFloat(r.montant).toFixed(2).replace('.', ',')} €)</option>`;
     }).join('');
 }
 
@@ -3019,9 +3081,11 @@ window.handleFileSelect = async (e) => {
   const files = Array.from(e.target.files);
   let errors = 0;
 
-  for (const f of files) {
+  for (const f0 of files) {
+    if (f0.size > 25 * 1024 * 1024) { errors++; continue; }
+    if (selectedFiles.find(sf => sf.name === f0.name && sf.size === f0.size)) continue;
+    const f = f0.type === 'application/pdf' ? f0 : await compressImage(f0);
     if (f.size > 10 * 1024 * 1024) { errors++; continue; }
-    if (selectedFiles.find(sf => sf.name === f.name && sf.size === f.size)) continue;
 
     if (f.type === 'application/pdf') {
       // Convertir PDF en JPGs (une image par page)
@@ -3066,12 +3130,24 @@ async function pdfToImages(file) {
   return images;
 }
 
+window.removeExistingFile = (i) => {
+  if (!editExistingFiles || !editExistingFiles[i]) return;
+  if (!confirm(`Retirer « ${editExistingFiles[i].name || 'ce justificatif'} » de l'opération ?\n(Le fichier reste stocké sur Cloudinary.)`)) return;
+  editExistingFiles.splice(i, 1);
+  renderFilesList();
+};
 function renderFilesList() {
-  const html = selectedFiles.map((f, i) => `
+  const existing = (editExistingFiles || []).map((f, i) => `
+    <div class="upload-preview"><span>📎</span>
+      <a class="upload-preview-name" href="${escHTML(f.link || '#')}" target="_blank" rel="noopener" style="color:var(--accent)">${escHTML(f.name || 'Justificatif ' + (i + 1))}</a>
+      <span style="font-size:11px;color:var(--text3);flex-shrink:0">déjà joint</span>
+      <button class="upload-remove" onclick="removeExistingFile(${i})" title="Retirer ce justificatif">✕</button>
+    </div>`).join('');
+  const html = existing + selectedFiles.map((f, i) => `
     <div class="upload-preview" style="flex-direction:column;align-items:stretch;gap:4px">
       <div style="display:flex;align-items:center;gap:10px">
         <span>${f.type.includes('pdf') ? '📄' : f.name.match(/\.(csv|xlsx|xls|doc|docx)$/i) ? '📊' : '🖼️'}</span>
-        <span class="upload-preview-name">${f.name}</span>
+        <span class="upload-preview-name">${escHTML(f.name)}</span>
         <span style="font-size:11px;color:var(--text3);flex-shrink:0">${(f.size/1024).toFixed(0)} Ko</span>
         <button class="upload-remove" onclick="removeFile(${i})">✕</button>
       </div>
@@ -3235,6 +3311,7 @@ async function submitDepot() {
           }
         } catch(e) { console.warn('Upload failed', e); }
       }
+      confirmUploadFailures(selectedFiles.length - uploadedFiles.length);
       if (uploadedFiles.length > 0) {
         opData.driveFiles = uploadedFiles;
         opData.driveFileId = uploadedFiles[0].fileId;
@@ -3249,13 +3326,10 @@ async function submitDepot() {
         montant: opData.montant, description: opData.description, date: opData.date, virementPar: opData.virementPar,
         donsIds: opData.donsIds, suiviEspeces: opData.suiviEspeces, notes: opData.notes, updatedAt: serverTimestamp(),
       };
-      if (opData.driveFiles && opData.driveFiles.length) {
-        const files = [...((cur.driveFiles && cur.driveFiles.length) ? cur.driveFiles : (cur.driveLink ? [{ fileId: cur.driveFileId || null, link: cur.driveLink, name: cur.driveFileName || 'Justificatif' }] : [])), ...opData.driveFiles];
-        Object.assign(upd, { driveFiles: files, driveFileId: files[0].fileId, driveLink: files[0].link, driveFileName: files[0].name });
-      }
+      Object.assign(upd, editExistingFiles ? mergedFiles(opData.driveFiles) : (opData.driveFiles && opData.driveFiles.length ? mergedFiles(opData.driveFiles) : {}));
       await updateDoc(doc(db, 'operations', depotEditId), upd);
       await logAudit('edit_operation', `Dépôt bancaire modifié : ${cur.montant}€ → ${montant}€`);
-      depotEditId = null; editingOpId = null;
+      depotEditId = null; editingOpId = null; editExistingFiles = null; selectedFiles = []; renderFilesList();
       closeModal('modal-op');
       showToast('✓ Dépôt modifié', 'success');
       return;
@@ -3265,7 +3339,7 @@ async function submitDepot() {
     closeModal('modal-op');
     showToast('🏛️ Dépôt enregistré ✓', 'success');
   } catch(e) {
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.innerHTML = '🏛️ Enregistrer le dépôt';
@@ -3329,6 +3403,7 @@ async function submitHelloAsso() {
           }
         } catch(e) { console.warn('Upload failed', e); }
       }
+      confirmUploadFailures(selectedFiles.length - uploadedFiles.length);
       if (uploadedFiles.length > 0) {
         opData.driveFiles = uploadedFiles;
         opData.driveFileId = uploadedFiles[0].fileId;
@@ -3337,6 +3412,17 @@ async function submitHelloAsso() {
       }
     }
 
+    if (editingOpId) {
+      const { createdAt, auteur, auteurNom, driveFiles, driveFileId, driveLink, driveFileName, ...upd } = opData;
+      Object.assign(upd, mergedFiles(driveFiles), { updatedAt: serverTimestamp() });
+      await updateDoc(doc(db, 'operations', editingOpId), upd);
+      await logAudit('edit_operation', `HelloAsso ${monthLabel} modifié — adhésions: ${adhesions}€, dons: ${dons}€, total: ${total}€`);
+      editingOpId = null; editExistingFiles = null;
+      closeModal('modal-op');
+      showToast('💚 Virement HelloAsso modifié ✓', 'success');
+      selectedFiles = []; renderFilesList();
+      return;
+    }
     await addDoc(collection(db, 'operations'), opData);
     await logAudit('add_operation', `HelloAsso ${monthLabel} — adhésions: ${adhesions}€, dons: ${dons}€, total: ${total}€`);
 
@@ -3346,7 +3432,7 @@ async function submitHelloAsso() {
     renderFilesList();
   } catch(e) {
     console.error(e);
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.textContent = '💚 Enregistrer le virement HelloAsso';
@@ -3406,6 +3492,7 @@ window.submitOperation = async () => {
       virementPar: currentType === 'virement' ? (document.getElementById('op-virement-par').value.trim() || null) : null,
       notes: document.getElementById('op-notes').value.trim() || null,
       lignes: currentType === 'sortie' && cleanLignes().length ? cleanLignes() : null,
+      soireeOpId: currentType === 'sortie' ? (document.getElementById('op-soiree-link').value || null) : null,
       auteur: currentUser.email,
       auteurNom: ORG_NAME,
       createdAt: serverTimestamp(),
@@ -3434,27 +3521,22 @@ window.submitOperation = async () => {
           }
         } catch(e) { console.warn('Upload failed for', f.name, e); }
       }
+      confirmUploadFailures(selectedFiles.length - uploadedFiles.length);
       if (uploadedFiles.length > 0) {
         opData.driveFiles = uploadedFiles;
         opData.driveFileId = uploadedFiles[0].fileId;
         opData.driveLink = uploadedFiles[0].link;
         opData.driveFileName = uploadedFiles[0].name;
       }
-      if (uploadedFiles.length < selectedFiles.length) {
-        showToast('⚠️ ' + (selectedFiles.length - uploadedFiles.length) + ' upload(s) échoué(s)', 'error');
-      }
     }
 
     if (editingOpId) {
       // Update existing
       const { createdAt, auteur, auteurNom, driveFiles, driveFileId, driveLink, driveFileName, ...updateData } = opData;
-      // Justificatifs : on garde ceux déjà joints et on ajoute les nouveaux
-      if (driveFiles && driveFiles.length) {
-        const cur = allOps.find(o => o.id === editingOpId) || {};
-        const old = (cur.driveFiles && cur.driveFiles.length) ? cur.driveFiles : (cur.driveLink ? [{ fileId: cur.driveFileId || null, link: cur.driveLink, name: cur.driveFileName || 'Justificatif' }] : []);
-        const files = [...old, ...driveFiles];
-        Object.assign(updateData, { driveFiles: files, driveFileId: files[0].fileId, driveLink: files[0].link, driveFileName: files[0].name });
-      }
+      // Justificatifs : ceux déjà joints (moins ceux retirés) + les nouveaux
+      if (editExistingFiles) Object.assign(updateData, mergedFiles(driveFiles));
+      else if (driveFiles && driveFiles.length) { editExistingFiles = existingFilesOf(allOps.find(o => o.id === editingOpId) || {}); Object.assign(updateData, mergedFiles(driveFiles)); }
+      updateData.updatedAt = serverTimestamp();
       await updateDoc(doc(db, 'operations', editingOpId), updateData);
       await logAudit('edit_operation', `Modif ${currentType} ${pasDeDon ? '0 (pas de don)' : montant+'€'} — ${description}`);
     } else {
@@ -3469,7 +3551,7 @@ window.submitOperation = async () => {
 
   } catch(e) {
     console.error(e);
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     setType(currentType);
@@ -3487,13 +3569,14 @@ window.showDetail = (id) => {
   document.getElementById('detail-title').textContent = typeLabel;
   document.getElementById('detail-content').innerHTML = `
     <div class="detail-row"><span class="detail-key">Montant</span><span class="detail-val op-amount ${op.type}">${op.type === 'entree' ? '+' : op.type === 'virement' ? '→ ' : '-'}${fmt(op.montant)}</span></div>
-    <div class="detail-row"><span class="detail-key">Description</span><span class="detail-val">${op.description}</span></div>
+    <div class="detail-row"><span class="detail-key">Description</span><span class="detail-val">${escHTML(op.description)}</span></div>
     <div class="detail-row"><span class="detail-key">Date</span><span class="detail-val">${d.toLocaleDateString('fr-FR', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</span></div>
-    ${op.categorie ? `<div class="detail-row"><span class="detail-key">Catégorie</span><span class="detail-val">${op.categorie}${op.autrePrecision ? ' — ' + op.autrePrecision : ''}</span></div>` : ''}
+    ${op.categorie ? `<div class="detail-row"><span class="detail-key">Catégorie</span><span class="detail-val">${escHTML(op.categorie)}${op.autrePrecision ? ' — ' + escHTML(op.autrePrecision) : ''}</span></div>` : ''}
     ${pcgText(op) ? `<div class="detail-row"><span class="detail-key">Compte PCG</span><span class="detail-val" style="font-family:'JetBrains Mono',monospace;font-size:13px">${pcgText(op)}</span></div>` : ''}
-    ${op.soiree ? `<div class="detail-row"><span class="detail-key">Soirée</span><span class="detail-val">${op.soiree}</span></div>` : ''}
-    ${op.typeSoiree ? `<div class="detail-row"><span class="detail-key">Type de soirée</span><span class="detail-val">${op.typeSoiree}</span></div>` : ''}
-    ${op.lieu ? `<div class="detail-row"><span class="detail-key">Lieu</span><span class="detail-val">${op.lieu}</span></div>` : ''}
+    ${op.soiree ? `<div class="detail-row"><span class="detail-key">Soirée</span><span class="detail-val">${escHTML(op.soiree)}</span></div>` : ''}
+    ${op.typeSoiree ? `<div class="detail-row"><span class="detail-key">Type de soirée</span><span class="detail-val">${escHTML(op.typeSoiree)}</span></div>` : ''}
+    ${op.lieu ? `<div class="detail-row"><span class="detail-key">Lieu</span><span class="detail-val">${escHTML(op.lieu)}</span></div>` : ''}
+    ${soireeDetailRows(op)}
     ${op.nbInscrits ? `<div class="detail-row"><span class="detail-key">Inscrits</span><span class="detail-val">${op.nbInscrits} personnes</span></div>` : ''}
     ${op.helloasso ? `
       <div class="detail-row"><span class="detail-key">💚 Type</span><span class="detail-val" style="color:#4caf50;font-weight:700">Virement HelloAsso</span></div>
@@ -3512,8 +3595,8 @@ window.showDetail = (id) => {
     ${renderTicketHTML(op)}
     ${op.notes ? `<div class="detail-block"><div class="detail-key">Notes</div><div class="detail-notes">${formatNotes(op.notes)}</div></div>` : ''}
     ${(op.driveFiles && op.driveFiles.length > 0)
-      ? op.driveFiles.map((f,i) => `<div class="detail-row"><span class="detail-key">Fichier ${i+1}</span><span class="detail-val">📎 ${f.name || 'Fichier'}</span></div>`).join('')
-      : (op.driveLink ? `<div class="detail-row"><span class="detail-key">Justificatif</span><span class="detail-val">📎 ${op.driveFileName || 'Fichier'}</span></div>` : '')}
+      ? op.driveFiles.map((f,i) => `<div class="detail-row"><span class="detail-key">Fichier ${i+1}</span><span class="detail-val">📎 ${escHTML(f.name || 'Fichier')}</span></div>`).join('')
+      : (op.driveLink ? `<div class="detail-row"><span class="detail-key">Justificatif</span><span class="detail-val">📎 ${escHTML(op.driveFileName || 'Fichier')}</span></div>` : '')}
     ${op.dateMois ? `<div class="detail-row"><span class="detail-key">Période</span><span class="detail-val">📅 Au mois</span></div>` : ''}
   `;
 
@@ -3547,13 +3630,15 @@ window.showDetail = (id) => {
     actionsEl.appendChild(a);
   });
 
-  // Edit button (all members can edit)
-  const editBtn = document.createElement('button');
-  editBtn.className = 'btn-primary';
-  editBtn.style.flex = '1';
-  editBtn.textContent = '✏️ Modifier';
-  editBtn.onclick = () => openEditModal(id);
-  actionsEl.appendChild(editBtn);
+  // Modifier / supprimer : admins (les règles Firestore refusent la modification aux autres membres)
+  if (currentUserData?.role === 'admin') {
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn-primary';
+    editBtn.style.flex = '1';
+    editBtn.textContent = '✏️ Modifier';
+    editBtn.onclick = () => openEditModal(id);
+    actionsEl.appendChild(editBtn);
+  }
 
   if (currentUserData?.role === 'admin') {
     const btn = document.createElement('button');
@@ -3570,20 +3655,29 @@ window.showDetail = (id) => {
 window.openEditModal = (id) => {
   const op = allOps.find(o => o.id === id);
   if (!op) return;
-  editingOpId = id;
+  if (currentUserData?.role !== 'admin') { showToast('Modification réservée aux admins', 'error'); return; }
   closeModal('modal-detail');
-
   const d = op.date?.toDate ? op.date.toDate() : new Date(op.date);
+  openModal(op.helloasso ? 'helloasso' : op.type); // repart d'un formulaire propre
+  editingOpId = id;
+  editExistingFiles = existingFilesOf(op);
+  renderFilesList();
   depotEditId = op.type === 'depot' ? id : null;
-  setType(op.type);
+  if (op.helloasso) {
+    document.getElementById('ha-mois').value = ymLocal(d);
+    document.getElementById('ha-adhesions').value = op.haAdhesions || '';
+    document.getElementById('ha-dons').value = op.haDons || '';
+    document.getElementById('ha-notes').value = op.notes || '';
+    updateHATotal();
+    document.getElementById('modal-title').textContent = '✏️ Modifier le virement HelloAsso';
+    document.getElementById('submit-btn').textContent = '💾 Enregistrer les modifications';
+    return;
+  }
   if (op.type === 'depot') {
     document.getElementById('depot-montant').value = op.montant || '';
-    document.getElementById('depot-date').value = d.toISOString().split('T')[0];
+    document.getElementById('depot-date').value = ymdLocal(d);
     document.getElementById('depot-par').value = op.virementPar || '';
     document.getElementById('depot-notes').value = op.notes || '';
-    selectedFiles = [];
-    const fl = document.getElementById('files-list-depot');
-    if (fl) fl.innerHTML = (op.driveFiles || []).map(f => `<div class="upload-preview"><span>📎</span><span class="upload-preview-name">${escHTML(f.name || 'Justificatif')}</span><span style="font-size:11px;color:var(--text3)">déjà joint</span></div>`).join('');
     const avail = new Set(depotPendingList().map(i => i.id));
     depotCashTouched = false;
     depotCashSel = new Set((op.donsIds || []).filter(x => avail.has(x)));
@@ -3598,15 +3692,23 @@ window.openEditModal = (id) => {
   }
   document.getElementById('op-montant').value = op.montant || 0;
   document.getElementById('op-montant').disabled = op.pasDeDon || false;
-  document.getElementById('op-date').value = d.toISOString().split('T')[0];
+  document.getElementById('op-date').value = ymdLocal(d);
+  document.getElementById('op-date-mois').checked = !!op.dateMois;
+  document.getElementById('op-date-mois-input').value = ymLocal(d);
+  document.getElementById('op-date').style.display = op.dateMois ? 'none' : 'block';
+  document.getElementById('op-date-mois-input').style.display = op.dateMois ? 'block' : 'none';
   document.getElementById('op-desc').value = op.description || '';
   document.getElementById('op-cat').value = op.categorie || '';
   document.getElementById('op-autre-precision').value = op.autrePrecision || '';
   if (op.autrePrecision) document.getElementById('autre-precision-group').style.display = 'block';
   document.getElementById('op-soiree').value = op.soiree || '';
+  if (op.type === 'sortie') {
+    document.getElementById('soiree-group').style.display = op.soiree ? 'block' : 'none'; // ancien champ texte, gardé s'il était rempli
+    fillSoireeInputs(op.soireeOpId || '');
+  }
   document.getElementById('op-notes').value = op.notes || '';
   document.getElementById('op-virement-par').value = op.virementPar || '';
-  lignes = (op.lignes || []).map(l => l.remise ? ({ article: l.article || '', remise: true, remiseType: l.remiseType === 'pct' ? 'pct' : 'eur', remiseVal: l.remiseVal ?? Math.abs(l.montant || 0), montant: l.montant || 0 }) : ({ article: l.article || '', montant: l.montant ?? '', categorie: l.categorie || '', usage: l.usage || '' }));
+  lignes = (op.lignes || []).map(l => l.remise ? ({ article: l.article || '', remise: true, remiseType: l.remiseType === 'pct' ? 'pct' : 'eur', remiseVal: l.remiseVal ?? Math.abs(l.montant || 0), montant: l.montant || 0 }) : ({ article: l.article || '', montant: l.montant ?? '', categorie: l.categorie || '', usage: l.usage || '', soireeOpId: l.soireeOpId || null }));
   renderLignes();
 
   if (op.type === 'entree') {
@@ -3632,8 +3734,13 @@ window.openEditModal = (id) => {
 };
 
 window.deleteOperation = async (id) => {
-  if (!confirm("Supprimer cette opération ? Cette action est irréversible.")) return;
   const op = allOps.find(o => o.id === id);
+  const warn = [];
+  if (op?.noteFraisId) warn.push("Elle a été créée par une note de frais remboursée : la note restera « remboursée » mais n'aura plus de sortie dans Compta.");
+  if (op?.type === 'depot' && op.donsIds?.length) warn.push(`Les ${op.donsIds.length} don(s) en espèces de ce dépôt repasseront « à déposer ».`);
+  const depot = allOps.find(o => o.type === 'depot' && (o.donsIds || []).includes(id));
+  if (depot) warn.push(`Ce don fait partie du dépôt du ${opDate(depot).toLocaleDateString('fr-FR')} (${fmt(depot.montant)}) : le suivi des espèces sera décalé.`);
+  if (!confirm("Supprimer cette opération ? Cette action est irréversible." + (warn.length ? "\n\n⚠️ " + warn.join("\n⚠️ ") : ""))) return;
   await deleteDoc(doc(db, 'operations', id));
   await logAudit('delete_operation', `Suppression ${op?.type} ${op?.montant}€ — ${op?.description}`);
   closeModal('modal-detail');
@@ -3716,7 +3823,10 @@ window.deleteRecurrente = async (index) => {
 
 window.enregistrerRecurrente = async (index) => {
   const r = recurrentesData[index];
-  const today = new Date().toISOString().split('T')[0];
+  const now = new Date();
+  const deja = allOps.find(o => o.description === r.desc && o.type === r.type && Math.abs((o.montant || 0) - (parseFloat(r.montant) || 0)) < 0.005 && (() => { const d = opDate(o); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); })());
+  if (deja && !confirm(`« ${r.desc} » est déjà enregistrée ce mois-ci. L'enregistrer une deuxième fois ?`)) return;
+  const today = ymdLocal(new Date());
 
   const opData = {
     type: r.type,
@@ -3808,6 +3918,171 @@ function inscritsRecapHTML(ops) {
   </details>`;
 }
 
+// ══════════════════════════════════════════════════════════════
+// ── BILAN PAR SOIRÉE ──
+// Une soirée = les entrées d'un même jour, même type de soirée et même lieu.
+// Une sortie (ou une ligne de ticket) y est rattachée par soireeOpId = id d'une de ses entrées,
+// ou 'general' pour les frais généraux.
+// ══════════════════════════════════════════════════════════════
+let _soirCache = null;
+const soireeLabelOf = s => `${s.type} · ${s.lieu} · ${s.date.toLocaleDateString('fr-FR')}`;
+function sortieParts(op) {
+  const lines = (op.lignes || []).filter(l => !l.remise);
+  const base = lines.reduce((t, l) => t + (l.montant || 0), 0);
+  const m = op.montant || 0;
+  if (!lines.length || base <= 0) return [{ link: op.soireeOpId || null, montant: m, categorie: op.categorie || 'Autre', article: op.description || '' }];
+  const k = m / base; // réductions et reste du ticket répartis au prorata
+  const parts = lines.map(l => ({ link: l.soireeOpId || op.soireeOpId || null, montant: Math.round((l.montant || 0) * k * 100) / 100, categorie: l.categorie || op.categorie || 'Autre', article: l.article || '' }));
+  const diff = Math.round((m - parts.reduce((t, p) => t + p.montant, 0)) * 100) / 100;
+  if (diff) parts[parts.length - 1].montant = Math.round((parts[parts.length - 1].montant + diff) * 100) / 100;
+  return parts;
+}
+function soireesIndex() {
+  if (_soirCache && _soirCache.ops === allOps) return _soirCache;
+  const byKey = new Map(), byEntree = new Map();
+  allOps.forEach(op => {
+    if (op.type !== 'entree' || op.helloasso || !(op.typeSoiree || op.lieu)) return;
+    const d = opDate(op);
+    const key = ymdLocal(d) + '|' + (op.typeSoiree || '') + '|' + (op.lieu || '');
+    let s = byKey.get(key);
+    if (!s) {
+      s = { key, date: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12), type: op.typeSoiree || 'Soirée', lieu: op.lieu || '—', dons: 0, inscrits: 0, annulee: false, rep: op.id, depenses: 0, parts: [] };
+      byKey.set(key, s);
+    }
+    s.dons += op.montant || 0;
+    s.inscrits = Math.max(s.inscrits, op.nbInscrits || 0);
+    if (op.soireeAnnulee) s.annulee = true;
+    byEntree.set(op.id, s);
+  });
+  const general = [], aRattacher = [];
+  allOps.forEach(op => {
+    if (op.type !== 'sortie') return;
+    sortieParts(op).forEach(p => {
+      const e = { op, ...p };
+      if (p.link === 'general') general.push(e);
+      else if (p.link && byEntree.get(p.link)) { const s = byEntree.get(p.link); s.depenses += p.montant; s.parts.push(e); }
+      else aRattacher.push(e);
+    });
+  });
+  _soirCache = { ops: allOps, byKey, byEntree, general, aRattacher, list: [...byKey.values()].sort((a, b) => b.date - a.date) };
+  return _soirCache;
+}
+const soireeRep = id => (id && id !== 'general' ? soireesIndex().byEntree.get(id)?.rep : null) || id;
+function soireeFromLabel(txt) {
+  const t = String(txt || '').trim();
+  if (!t) return null;
+  const s = soireesIndex().list.find(x => soireeLabelOf(x) === t);
+  return s ? s.rep : null;
+}
+function soireeChoices(around, selectedRep) {
+  const ref = around ? around.getTime() : Date.now();
+  return soireesIndex().list.filter(x => Math.abs(x.date - ref) < 400 * 864e5 || x.rep === selectedRep);
+}
+function soireeOptionsHTML(selected, around) {
+  const sel = soireeRep(selected);
+  return `<option value="">— À rattacher plus tard —</option>
+    <option value="general"${sel === 'general' ? ' selected' : ''}>Frais généraux (aucune soirée en particulier)</option>` +
+    soireeChoices(around, sel).map(x => `<option value="${x.rep}"${x.rep === sel ? ' selected' : ''}>${escHTML(soireeLabelOf(x))}${x.annulee ? ' (annulée)' : ''}</option>`).join('');
+}
+function fillSoireeInputs(selected) {
+  const sel = document.getElementById('op-soiree-link');
+  if (sel) sel.innerHTML = soireeOptionsHTML(selected);
+  const dl = document.getElementById('soirees-dl');
+  if (dl) dl.innerHTML = soireeChoices().map(x => `<option value="${escHTML(soireeLabelOf(x))}"></option>`).join('');
+}
+// Soirée proposée pour une sortie : la première soirée dans les 14 jours après l'achat, sinon la dernière des 3 jours avant
+function suggestSoiree(op) {
+  const d = opDate(op); const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime();
+  const list = soireesIndex().list;
+  const after = list.filter(x => x.date - t >= 0 && x.date - t <= 14 * 864e5).sort((a, b) => a.date - b.date)[0];
+  if (after) return after;
+  return list.filter(x => t - x.date > 0 && t - x.date <= 3 * 864e5).sort((a, b) => b.date - a.date)[0] || null;
+}
+function soireeDetailRows(op) {
+  const idx = soireesIndex();
+  if (op.type === 'sortie') {
+    const links = [...new Set(sortieParts(op).map(p => p.link || ''))];
+    const txt = links.map(l => l === 'general' ? 'Frais généraux' : idx.byEntree.get(l) ? escHTML(soireeLabelOf(idx.byEntree.get(l))) : '<span style="color:var(--text3)">à rattacher</span>').join(' · ');
+    return `<div class="detail-row"><span class="detail-key">Bilan soirée</span><span class="detail-val">${txt}</span></div>`;
+  }
+  const s = op.type === 'entree' ? idx.byEntree.get(op.id) : null;
+  if (!s) return '';
+  const res = s.dons - s.depenses;
+  return `<div class="detail-row"><span class="detail-key">Bilan soirée</span><span class="detail-val">dons ${fmt(s.dons)} − dépenses ${fmt(s.depenses)} = <b style="color:${res >= 0 ? 'var(--green)' : 'var(--red)'}">${res >= 0 ? '+' : ''}${fmt(res)}</b></span></div>`;
+}
+window.soireeRattacher = async (opId) => {
+  const v = document.getElementById('sr-' + opId)?.value;
+  if (!v) { showToast('Choisis une soirée ou « Frais généraux »', 'error'); return; }
+  try {
+    await updateDoc(doc(db, 'operations', opId), { soireeOpId: v });
+    const s = soireesIndex().byEntree.get(v);
+    await logAudit('edit_operation', `Sortie rattachée à ${v === 'general' ? 'Frais généraux' : soireeLabelOf(s)}`);
+    showToast('✓ Rattachée', 'success');
+  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+};
+window.soireeRattacherTout = async (year) => {
+  const sels = [...document.querySelectorAll(`select[data-sr-year="${year}"]`)].filter(x => x.value);
+  if (!sels.length) { showToast('Aucune proposition à valider', 'error'); return; }
+  if (!confirm(`Valider le rattachement de ${sels.length} sortie(s) aux soirées sélectionnées ?`)) return;
+  let ok = 0;
+  for (const x of sels) { try { await updateDoc(doc(db, 'operations', x.dataset.op), { soireeOpId: x.value }); ok++; } catch (e) { console.warn(e); } }
+  await logAudit('edit_operation', `${ok} sortie(s) rattachée(s) à des soirées`);
+  showToast(`✓ ${ok} sortie(s) rattachée(s)`, 'success');
+};
+function soireesRecapHTML(year) {
+  const idx = soireesIndex();
+  const list = idx.list.filter(x => perOfDate(x.date) === year);
+  const gen = idx.general.filter(p => perOf(p.op) === year);
+  const todoParts = idx.aRattacher.filter(p => perOf(p.op) === year);
+  if (!list.length && !todoParts.length) return '';
+  const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
+  const tDons = sum(list, x => x.dons), tDep = sum(list, x => x.depenses), tRes = tDons - tDep;
+  const sg = v => `<span style="color:${v >= 0 ? 'var(--green)' : 'var(--red)'}">${v >= 0 ? '+' : ''}${fmt(v)}</span>`;
+  // Par format puis par lieu
+  const formats = {};
+  list.forEach(x => {
+    const f = formats[x.type] = formats[x.type] || { n: 0, ins: 0, dons: 0, dep: 0, lieux: {} };
+    const l = f.lieux[x.lieu] = f.lieux[x.lieu] || { n: 0, ins: 0, dons: 0, dep: 0 };
+    [f, l].forEach(o => { o.n++; o.ins += x.inscrits; o.dons += x.dons; o.dep += x.depenses; });
+  });
+  const row = (cls, name, o) => `<tr class="${cls}"><td>${name}</td><td>${o.n}</td><td>${o.ins || '—'}</td><td>${fmt(o.dons)}</td><td>${fmt(o.dep)}</td><td>${sg(o.dons - o.dep)}</td><td>${sg((o.dons - o.dep) / o.n)}</td></tr>`;
+  const fmtTable = `<div style="overflow-x:auto"><table class="ins-tbl" style="min-width:560px">
+      <thead><tr><th>Format / lieu</th><th>Soirées</th><th>Inscrits</th><th>Dons</th><th>Dépenses</th><th>Résultat</th><th>Moy./soirée</th></tr></thead>
+      <tbody>${Object.entries(formats).sort((a, b) => b[1].n - a[1].n).map(([t, f]) => row('ins-type', escHTML(t), f) +
+        Object.entries(f.lieux).sort((a, b) => b[1].n - a[1].n).map(([l, o]) => row('ins-lieu', '↳ ' + escHTML(l), o)).join('')).join('')}
+        <tr class="ins-total"><td>Total</td><td>${list.length}</td><td>${sum(list, x => x.inscrits) || '—'}</td><td>${fmt(tDons)}</td><td>${fmt(tDep)}</td><td>${sg(tRes)}</td><td>${list.length ? sg(tRes / list.length) : '—'}</td></tr>
+      </tbody></table></div>`;
+  const catsOf = x => { const c = {}; x.parts.forEach(p => { c[p.categorie] = (c[p.categorie] || 0) + p.montant; }); return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${escHTML(k)} ${fmt(v)}`).join(' · '); };
+  const detail = `<details class="ins-box" data-k="sd-${year}"><summary>Détail soirée par soirée</summary>
+    <div style="overflow-x:auto"><table class="ins-tbl" style="min-width:520px">
+      <thead><tr><th>Soirée</th><th>Inscrits</th><th>Dons</th><th>Dépenses</th><th>Résultat</th><th>Don/inscrit</th></tr></thead>
+      <tbody>${list.map(x => `<tr><td>${escHTML(soireeLabelOf(x))}${x.annulee ? ' <span class="ins-warn">annulée</span>' : ''}${x.parts.length ? `<div style="font-size:11px;color:var(--text3);margin-top:2px">${catsOf(x)}</div>` : ''}</td>
+        <td>${x.inscrits || '—'}</td><td>${fmt(x.dons)}</td><td>${fmt(x.depenses)}</td><td>${sg(x.dons - x.depenses)}</td><td>${x.inscrits ? fmt(x.dons / x.inscrits) : '—'}</td></tr>`).join('')}</tbody>
+    </table></div></details>`;
+  // Sorties à rattacher (une ligne par sortie)
+  const todo = [];
+  todoParts.forEach(p => { let t = todo.find(x => x.op.id === p.op.id); if (!t) { t = { op: p.op, montant: 0 }; todo.push(t); } t.montant += p.montant; });
+  todo.sort((a, b) => opDate(b.op) - opDate(a.op));
+  const isAdm = currentUserData?.role === 'admin';
+  const todoHTML = !todo.length ? '' : `<details class="ins-box" data-k="sr-${year}"><summary><span class="ins-warn">${todo.length} sortie${todo.length > 1 ? 's' : ''} à rattacher (${fmt(sum(todo, x => x.montant))})</span></summary>
+    ${isAdm ? `<p style="font-size:12px;color:var(--text3);margin:8px 0">La soirée la plus proche en date est proposée. Vérifie, change si besoin, puis valide. « Frais généraux » pour ce qui ne concerne aucune soirée (assurance, abonnement, matériel durable…).</p>` : ''}
+    <div class="sr-list">${todo.map(t => {
+      const sug = suggestSoiree(t.op);
+      return `<div class="sr-row"><div class="sr-what">${opDate(t.op).toLocaleDateString('fr-FR')} — ${escHTML(t.op.categorie || '')}${t.op.description ? ' · ' + escHTML(t.op.description) : ''}<div style="font-weight:600">${fmt(t.montant)}</div></div>
+        ${isAdm ? `<select id="sr-${t.op.id}" data-op="${t.op.id}" data-sr-year="${year}">${soireeOptionsHTML(sug ? sug.rep : '', opDate(t.op))}</select>
+        <button class="btn-primary" onclick="soireeRattacher('${t.op.id}')">Valider</button>` : `<div style="font-size:12px;color:var(--text3)">${sug ? 'Proposée : ' + escHTML(soireeLabelOf(sug)) : '—'}</div>`}</div>`;
+    }).join('')}</div>
+    ${isAdm ? `<button class="btn-primary" style="margin-top:10px;font-size:13px" onclick="soireeRattacherTout(${year})">Valider toutes les propositions</button>` : ''}
+  </details>`;
+  return `<details class="ins-box" data-k="sb-${year}">
+    <summary>🎲 <b>Bilan par soirée</b> : ${list.length} soirée${list.length > 1 ? 's' : ''} · dons ${fmt(tDons)} · dépenses ${fmt(tDep)} · résultat ${sg(tRes)}${todo.length ? ` <span class="ins-warn">(${todo.length} sortie${todo.length > 1 ? 's' : ''} à rattacher)</span>` : ''}</summary>
+    ${list.length ? fmtTable : ''}
+    <div style="font-size:12px;color:var(--text3);margin-top:8px">Frais généraux, rattachés à aucune soirée : <b style="color:var(--text2)">${fmt(sum(gen, p => p.montant))}</b>${gen.length ? ` (${new Set(gen.map(p => p.op.id)).size} sortie(s))` : ''}. Ils ne sont pas répartis sur les soirées.</div>
+    ${list.length ? detail : ''}
+    ${todoHTML}
+  </details>`;
+}
+
 function renderRecapPage() {
   const listEl = document.getElementById('recap-years-list');
   if (!listEl) return;
@@ -3819,6 +4094,8 @@ function renderRecapPage() {
     return;
   }
 
+  const openKeys = [...listEl.querySelectorAll('details[data-k][open]')].map(d => d.dataset.k);
+  const selVals = Object.fromEntries([...listEl.querySelectorAll('select[data-op]')].map(x => [x.dataset.op, x.value]));
   // Grouper par exercice
   const years = {};
   allOps.forEach(op => {
@@ -3870,8 +4147,11 @@ function renderRecapPage() {
           </div>
         </div>
         ${inscritsRecapHTML(ops)}
+        ${soireesRecapHTML(+year)}
       </div>`;
   }).join('');
+  openKeys.forEach(k => { const d = listEl.querySelector(`details[data-k="${k}"]`); if (d) d.open = true; });
+  listEl.querySelectorAll('select[data-op]').forEach(x => { const v = selVals[x.dataset.op]; if (v !== undefined && [...x.options].some(o => o.value === v)) x.value = v; });
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -4691,7 +4971,7 @@ window.exportCSV = () => {
     return [
       d.toLocaleDateString('fr-FR'),
       op.type,
-      (op.type === 'entree' ? '+' : op.type === 'virement' ? '→' : '-') + op.montant.toFixed(2),
+      (op.type === 'entree' ? '+' : (op.type === 'virement' || op.type === 'depot') ? '→' : '-') + (op.montant || 0).toFixed(2).replace('.', ','),
       op.description || '',
       op.categorie || '',
       op.soiree || '',
@@ -4737,7 +5017,7 @@ function opItemHTML(op) {
     mainLabel = dateStr + (parts.length ? ' — ' + parts.join(' · ') : '');
   } else if (op.type === 'sortie') {
     const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-    mainLabel = dateStr + ' — ' + (op.categorie || op.description);
+    mainLabel = dateStr + ' — ' + escHTML(op.categorie || op.description);
   } else if (op.type === 'virement') {
     const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
     mainLabel = dateStr + ' — Virement bancaire' + (op.virementPar ? ' · ' + op.virementPar : '');
@@ -4753,7 +5033,7 @@ function opItemHTML(op) {
       <div class="op-dot ${op.type}"></div>
       <div class="op-info">
         <div class="op-desc">${mainLabel}${op.soireeAnnulee ? '<span class="badge-annulee">Annulée</span>' : ''}${isCashDon(op) && op.depotId !== 'historique' && (cashItems().find(i => i.id === op.id)?.remaining || 0) > 0.004 ? '<span class="badge-cash">à déposer</span>' : ''}</div>
-        <div class="op-meta">${subLabel} · ${ORG_NAME}</div>
+        <div class="op-meta">${escHTML(subLabel)} · ${ORG_NAME}</div>
       </div>
       ${(op.driveFiles?.length > 0 || op.driveLink) ? `<span class="op-attach">📎${op.driveFiles?.length > 1 ? op.driveFiles.length : ''}</span>` : ''}
       <div class="op-amount ${op.type === 'depot' ? 'virement' : op.type}">${sign}${fmt(op.montant)}</div>
@@ -4824,7 +5104,7 @@ const ndfTotal = n => (n.lignes || []).reduce((s, l) => s + ndfNum(l.montant), 0
 const ndfFullName = n => [n.prenom, n.nom].filter(Boolean).join(' ');
 const ndfDateFR = s => s ? s.split('-').reverse().join('/') : '';
 const ndfDateShort = s => s ? (([y, m, d]) => `${d}/${m}/${y.slice(2)}`)(s.split('-')) : '';
-const ndfToday = () => new Date().toISOString().split('T')[0];
+const ndfToday = () => ymdLocal(new Date());
 const ndfNorm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
 const ndfQualite = n => n.qualite === 'autre' && n.qualiteAutre ? 'Autre (' + n.qualiteAutre + ')' : (NDF_QUALITES[n.qualite] || '');
 const ndfExoOf = s => { const d = new Date(s + 'T12:00:00'); return d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1; };
@@ -4942,7 +5222,9 @@ window.ndfRemoveLine = (i) => { ndfLines.splice(i, 1); ndfRenderLines(false); };
 window.ndfHandleFiles = async (e) => {
   const files = Array.from(e.target.files);
   let errors = 0;
-  for (const f of files) {
+  for (const f0 of files) {
+    if (f0.size > 25 * 1024 * 1024) { errors++; continue; }
+    const f = f0.type === 'application/pdf' ? f0 : await compressImage(f0);
     if (f.size > 10 * 1024 * 1024) { errors++; continue; }
     if (f.type === 'application/pdf') {
       showToast('Conversion PDF en cours...', 'success');
@@ -4991,7 +5273,7 @@ async function ndfUploadFiles(files, btn) {
       if (res.ok) { const d = await res.json(); out.push({ fileId: d.public_id, link: d.secure_url, name: files[i].name }); }
     } catch (e) { console.warn('Upload failed', files[i].name, e); }
   }
-  if (out.length < files.length) showToast('⚠️ ' + (files.length - out.length) + ' upload(s) échoué(s)', 'error');
+  confirmUploadFailures(files.length - out.length);
   return out;
 }
 
@@ -5146,7 +5428,7 @@ window.ndfSave = async () => {
     closeModal('modal-ndf');
   } catch (e) {
     console.error(e);
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.textContent = ndfRegul ? '💾 Enregistrer la régularisation' : '💾 Enregistrer la note';
@@ -5215,7 +5497,7 @@ window.ndfConfirmValidate = async () => {
     closeModal('modal-ndf-valid');
     closeModal('modal-ndf');
     showToast('✓ Note validée — bon pour remboursement', 'success');
-  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+  } catch (e) { if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error'); }
 };
 
 // ── Remboursement ──
@@ -5256,7 +5538,7 @@ window.ndfConfirmRembourse = async () => {
     showToast(exists ? '✓ Note remboursée' : '✓ Note remboursée + sortie créée dans Compta', 'success');
   } catch (e) {
     console.error(e);
-    showToast('Erreur : ' + e.message, 'error');
+    if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.textContent = '💸 Confirmer le remboursement';
@@ -5275,7 +5557,7 @@ window.ndfDelete = async (id) => {
     await logAudit('ndf_delete', `Note de frais supprimée — ${ndfFullName(n)} — ${ndfTotal(n)}€`);
     closeModal('modal-ndf');
     showToast('Note supprimée', 'success');
-  } catch (e) { showToast('Erreur : ' + e.message, 'error'); }
+  } catch (e) { if (e.message !== '__abort__') showToast('Erreur : ' + e.message, 'error'); }
 };
 
 // ── Lien QR → justificatifs de la note ──
@@ -5760,7 +6042,10 @@ window.bkExportComplet = async () => {
     bkDownload(r.blob, `PTG_Compta_sauvegarde_complete_${bkYMD(new Date())}.zip`);
     bkDone(`✓ Sauvegarde complète téléchargée : données + ${r.nbFiles} justificatif(s)${r.errors.length ? ` · ${r.errors.length} fichier(s) non récupéré(s)` : ''}`);
     try { localStorage.setItem('ptg-last-backup', new Date().toISOString()); } catch (e) {}
+    lastBackupInfo = { date: new Date(), fichiers: r.nbFiles };
+    try { await setDoc(doc(db, 'config', 'sauvegarde'), { date: new Date(), par: currentUser?.email || null, fichiers: r.nbFiles }, { merge: true }); } catch (e) { console.warn('Date de sauvegarde non enregistrée', e); }
     bkShowLast();
+    renderBackupBanner();
     await logAudit('export_sauvegarde', `Sauvegarde complète (${r.nbFiles} fichiers)`);
   } catch (e) { console.error(e); bkProgress('Erreur : ' + e.message, 0); }
   finally { btns.forEach(b => b.disabled = false); }
@@ -5779,12 +6064,54 @@ window.bkExportJSON = async () => {
   finally { btns.forEach(b => b.disabled = false); }
 };
 
+// Date de la dernière sauvegarde complète : enregistrée dans config/sauvegarde (partagée entre admins et appareils)
+let lastBackupInfo = null;
+function lastBackupDate() {
+  const d = lastBackupInfo?.date;
+  if (d) return d.toDate ? d.toDate() : new Date(d);
+  let l = null;
+  try { l = localStorage.getItem('ptg-last-backup'); } catch (e) {}
+  return l ? new Date(l) : null;
+}
+async function loadBackupInfo() {
+  try { const snap = await getDoc(doc(db, 'config', 'sauvegarde')); lastBackupInfo = snap.exists() ? snap.data() : null; } catch (e) { lastBackupInfo = null; }
+  renderBackupBanner();
+  bkShowLast();
+}
+const BK_REMIND_DAYS = 30;
+function renderBackupBanner() {
+  const el = document.getElementById('bk-banner');
+  if (!el) return;
+  if (currentUserData?.role !== 'admin') { el.style.display = 'none'; return; }
+  const last = lastBackupDate();
+  const days = last ? Math.floor((Date.now() - last.getTime()) / 864e5) : null;
+  let snooze = 0;
+  try { snooze = +localStorage.getItem('ptg-bk-snooze') || 0; } catch (e) {}
+  if ((days !== null && days < BK_REMIND_DAYS) || snooze > Date.now()) { el.style.display = 'none'; return; }
+  el.innerHTML = `<div class="bk-banner-txt">💾 <b>${days === null ? "Aucune sauvegarde complète n'a encore été faite" : `Dernière sauvegarde complète il y a ${days} jours`}</b>
+      <span>Une copie de toutes les données et de tous les justificatifs, à ranger ailleurs au cas où.</span></div>
+    <button class="btn-primary" onclick="bkGoBackup()">Sauvegarder maintenant</button>
+    <button class="btn-primary" style="background:var(--bg3);color:var(--text2);border:1px solid var(--border)" onclick="bkSnooze()">Plus tard</button>`;
+  el.style.display = 'flex';
+}
+window.bkSnooze = () => {
+  try { localStorage.setItem('ptg-bk-snooze', String(Date.now() + 7 * 864e5)); } catch (e) {}
+  document.getElementById('bk-banner').style.display = 'none';
+};
+window.bkGoBackup = () => {
+  showPage('admin');
+  setTimeout(() => {
+    const c = document.getElementById('bk-card');
+    if (!c) return;
+    c.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    c.classList.add('bk-flash'); setTimeout(() => c.classList.remove('bk-flash'), 2500);
+  }, 150);
+};
 function bkShowLast() {
   const el = document.getElementById('bk-last');
   if (!el) return;
-  let last = null;
-  try { last = localStorage.getItem('ptg-last-backup'); } catch (e) {}
-  el.textContent = last ? 'Dernière sauvegarde complète depuis cet appareil : ' + new Date(last).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Aucune sauvegarde complète faite depuis cet appareil.';
+  const last = lastBackupDate();
+  el.textContent = last ? 'Dernière sauvegarde complète : ' + last.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Aucune sauvegarde complète enregistrée.';
 }
 
 // ── Restauration ──
